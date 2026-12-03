@@ -1,6 +1,6 @@
-# easyepdg-dns
+# Easy ePDG DNS
 
-`easyepdg-dns` is a lightweight DNS server for testing VoWiFi (Wi-Fi Calling) networks.
+Easy ePDG DNS (`easyepdg-dns`) is a lightweight DNS server for testing VoWiFi (Wi-Fi Calling) networks.
 
 When a phone connects to VoWiFi, it looks up `epdg.epc.mnc<XX>.mcc<YYY>.pub.3gppnetwork.org` to find the carrier's ePDG gateway. With any configurable routed `/64` IPv6 prefix (using `2406:840:f990:e9d6::/64` in the examples below), `easyepdg-dns` lets you encode your SIM's MCC, MNC, and target ePDG IPv4 directly into the DNS server's IPv6 address — so anyone can point their phone or Wi-Fi router at a custom IPv6 DNS address and immediately resolve their lab ePDG, while normal internet domains still work as usual.
 

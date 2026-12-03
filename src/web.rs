@@ -180,6 +180,7 @@ public_url = "https://easyepdg-dns.example/"
             !html.contains("{{"),
             "unfilled placeholder left in the page"
         );
+        assert!(html.contains("<title>Easy ePDG DNS</title>"));
         assert!(html.contains("<code>2406:840:f990:e9d6::/64</code>"));
         assert!(html.contains(">2406:840:f990:e9d6</span>"));
         assert!(html.contains("2406:840:f990:e9d6:6001:1:203.0.113.7"));
