@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>easyepdg-dns · DNS for Wi-Fi Calling tests</title>
+<meta name="description" content="A public DNS server for testing Wi-Fi Calling: its IPv6 address carries your SIM's MCC and MNC and your ePDG's address.">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body data-public-url="{{PUBLIC_URL}}" data-min-valid="{{MIN_VALID_SECS}}" data-max-valid="{{MAX_VALID_SECS}}" data-default-valid="{{DEFAULT_VALID_SECS}}">
+<main>
+
+<header class="hero">
+  <p class="eyebrow">Wi-Fi Calling test DNS</p>
+  <h1>easyepdg-dns</h1>
+  <p class="lede">Point your phone at a DNS server whose IPv6 address contains your SIM's MCC and MNC and your ePDG's address. It answers the phone's ePDG lookup with your test ePDG and forwards every other name to public resolvers, so the rest of the internet keeps working.</p>
+  <dl class="facts">
+    <div><dt>DNS prefix</dt><dd><code>{{PREFIX}}</code></dd></div>
+    <div><dt>API</dt><dd><code>{{PUBLIC_URL}}</code></dd></div>
+    <div><dt>Source</dt><dd><a href="https://github.com/cyyself/easyepdg-dns">github.com/cyyself/easyepdg-dns</a></dd></div>
+  </dl>
+</header>
+
+<section aria-labelledby="how">
+  <h2 id="how">How the address works</h2>
+  <p>When Wi-Fi Calling starts, the phone looks up <code>epdg.epc.mnc&lt;MNC&gt;.mcc&lt;MCC&gt;.pub.3gppnetwork.org</code> using the Wi-Fi network's DNS server. Every address in <code>{{PREFIX}}</code> is a DNS server, and the second half of the address says what to answer:</p>
+  <figure class="anatomy">
+    <div class="addr"><span class="seg prefix">{{PREFIX_HEAD}}</span><span class="sep">:</span><span class="seg mode">6</span><span class="seg mcc">001</span><span class="sep">:</span><span class="seg mnc">01</span><span class="sep">:</span><span class="seg v4">203.0.113.7</span></div>
+    <figcaption>
+      <span class="key prefix">/64 prefix</span>
+      <span class="key mode">mode</span>
+      <span class="key mcc">MCC</span>
+      <span class="key mnc">MNC</span>
+      <span class="key v4">ePDG IPv4</span>
+    </figcaption>
+  </figure>
+  <div class="table-wrap">
+    <table class="modes">
+      <thead><tr><th scope="col">Mode</th><th scope="col"><code>A</code> answer</th><th scope="col"><code>AAAA</code> answer</th><th scope="col">Setup</th></tr></thead>
+      <tbody>
+        <tr><th scope="row"><code>0</code> IPv4 only</th><td>the IPv4 in the address</td><td>none</td><td>none</td></tr>
+        <tr><th scope="row"><code>6</code> IPv6 only</th><td>none</td><td>the IPv6 you register</td><td>step 2</td></tr>
+        <tr><th scope="row"><code>a</code> Dual stack</th><td>the IPv4 in the address</td><td>the IPv6 you register</td><td>step 2</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="note">MCC and MNC are written as the same decimal digits (<code>460</code> stays <code>460</code>). Lookups for both <code>mnc01</code> and <code>mnc001</code> match.</p>
+</section>
+
+<section aria-labelledby="make">
+  <h2 id="make"><span class="step">1</span><span>Make your DNS server address</span></h2>
+  <form id="make-form" class="fields">
+    <label>MCC <input id="mcc" value="001" required pattern="[0-9]{3}" inputmode="numeric" maxlength="3" autocomplete="off"></label>
+    <label>MNC <input id="mnc" value="01" required pattern="[0-9]{2,3}" inputmode="numeric" maxlength="3" autocomplete="off"></label>
+    <label class="wide">ePDG IPv4 <input id="ipv4" value="203.0.113.7" required inputmode="decimal" autocomplete="off" spellcheck="false"></label>
+    <button type="submit">Make addresses</button>
+  </form>
+  <p id="make-error" class="error" role="alert" hidden></p>
+  <div class="results" aria-live="polite">
+    <div class="row"><span class="mode-tag">0</span><span class="row-label">IPv4 only</span><code id="addr-0">{{EX_0}}</code><button type="button" class="copy" data-copy="addr-0">Copy</button></div>
+    <div class="row"><span class="mode-tag">6</span><span class="row-label">IPv6 only</span><code id="addr-6">{{EX_6}}</code><button type="button" class="copy" data-copy="addr-6">Copy</button></div>
+    <div class="row"><span class="mode-tag">a</span><span class="row-label">Dual stack</span><code id="addr-a">{{EX_A}}</code><button type="button" class="copy" data-copy="addr-a">Copy</button></div>
+  </div>
+  <p class="note">For modes <code>6</code> and <code>a</code>, the IPv4 must be the public IPv4 address of the machine you register from in step 2, normally your ePDG. To see it and its addresses, run <code id="cmd-myaddr">curl -4 '{{PUBLIC_URL}}/api/v1/encode?mcc=001&amp;mnc=01'</code> there.</p>
+</section>
+
+<section aria-labelledby="register">
+  <h2 id="register"><span class="step">2</span><span>Register your ePDG's IPv6 address <span class="badge">modes 6 and a</span></span></h2>
+  {{AAAA_NOTE}}
+  <p>Mode <code>0</code> needs no setup. For <code>6</code> and <code>a</code>, tell the server your ePDG's IPv6 address. A record belongs to the public IPv4 address it is sent from, so run the command on the machine whose IPv4 is in your DNS address, and keep <code>-4</code>: requests over IPv6 are refused.</p>
+  <form id="reg-form" class="fields">
+    <label class="wide">ePDG IPv6 <input id="epdg-ipv6" placeholder="2001:db8:1234::1" autocomplete="off" spellcheck="false"></label>
+    <label>Valid for <select id="valid"><option value="{{DEFAULT_VALID_SECS}}">{{DEFAULT_VALID}}</option></select></label>
+    <label>DNS TTL (seconds) <input id="ttl" type="number" min="{{MIN_TTL}}" max="{{MAX_TTL}}" value="{{DEFAULT_TTL}}"></label>
+    <label class="wide"><span>Token <span class="opt">(optional)</span></span> <input id="token" placeholder="8 or more characters, needed later to change the record" autocomplete="off" spellcheck="false"></label>
+  </form>
+  <div class="cmd"><pre id="cmd-register">curl -4 -X POST {{PUBLIC_URL}}/api/v1/records \
+  -H 'Content-Type: application/json' \
+  -d '{
+    "mcc": "001",
+    "mnc": "01",
+    "epdg_ipv6": "YOUR_EPDG_IPV6",
+    "valid_duration_secs": {{DEFAULT_VALID_SECS}},
+    "ttl": {{DEFAULT_TTL}}
+  }'</pre><button type="button" class="copy" data-copy="cmd-register">Copy</button></div>
+  <p>The reply lists your DNS addresses under <code>listeners</code>. A record lasts up to {{MAX_VALID}}; run the command again to renew or change it. Only requests from the record's IPv4 address can change or delete it. If others share that address (for example behind carrier-grade NAT), set a token.</p>
+  <details>
+    <summary>Look up or delete your record</summary>
+    <div class="cmd"><pre id="cmd-get">curl -4 '{{PUBLIC_URL}}/api/v1/records?mcc=001&amp;mnc=01'</pre><button type="button" class="copy" data-copy="cmd-get">Copy</button></div>
+    <div class="cmd"><pre id="cmd-delete">curl -4 -X DELETE '{{PUBLIC_URL}}/api/v1/records?mcc=001&amp;mnc=01'</pre><button type="button" class="copy" data-copy="cmd-delete">Copy</button></div>
+  </details>
+</section>
+
+<section aria-labelledby="phone">
+  <h2 id="phone"><span class="step">3</span><span>Use it on your phone</span></h2>
+  <ol class="steps">
+    <li>Join a Wi-Fi network that has IPv6: the DNS server address is IPv6 only.</li>
+    <li>Make your address from step 1 the network's only DNS server. On the router, that is its DHCPv6 or router advertisement DNS setting. On iPhone you can set it per network: <b>Settings → Wi-Fi → ⓘ → Configure DNS → Manual</b>. Android only lets you set DNS servers with a static IPv4 setup, so the router is usually easier.</li>
+    <li>Make sure nothing replaces it: turn off VPNs, and on Android set <b>Private DNS</b> to Off.</li>
+    <li>Turn on Wi-Fi Calling.</li>
+  </ol>
+</section>
+
+<section aria-labelledby="check">
+  <h2 id="check"><span class="step">4</span><span>Check it</span></h2>
+  <p>From any machine with IPv6:</p>
+  <div class="cmd"><pre id="cmd-dig">dig @{{EX_0}} {{FQDN}} A
+dig @{{EX_6}} {{FQDN}} AAAA</pre><button type="button" class="copy" data-copy="cmd-dig">Copy</button></div>
+  <p>The first answers with your ePDG's IPv4. The second answers with your registered IPv6 once step 2 is done.</p>
+</section>
+
+<section aria-labelledby="notes">
+  <h2 id="notes">Good to know</h2>
+  <ul class="plain">
+    <li>This is a free, best-effort service. DNS queries are rate-limited per network, and large answers are marked as truncated so resolvers fetch them over TCP.</li>
+    <li>Each <code>/24</code> can have up to {{MAX_PER_SUBNET}} active records, and each record lasts up to {{MAX_VALID}}.</li>
+    {{ECS_NOTE}}
+    <li>API: <code>GET /api/v1/encode</code>, <code>POST /api/v1/records</code>, <code>GET</code>/<code>PUT</code>/<code>DELETE /api/v1/records/&lt;address&gt;</code>, and <code>GET</code>/<code>DELETE /api/v1/records?mcc=…&amp;mnc=…</code>. Replies are JSON; errors look like <code>{"error": "…"}</code>.</li>
+  </ul>
+</section>
+
+</main>
+<footer>easyepdg-dns · <a href="https://github.com/cyyself/easyepdg-dns">Source on GitHub</a> · MIT License</footer>
+</body>
+</html>

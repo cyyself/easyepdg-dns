@@ -1,0 +1,180 @@
+# easyepdg-dns configuration example
+
+[dns]
+# Routed /64 IPv6 prefix (configurable here, via `--routed-prefix`, or `EASYEPDG_ROUTED_PREFIX`):
+#   <prefix_64> : <mode><mcc_bcd> : <mnc_bcd> : <ipv4>
+# Mode hex nibble (first hex digit after /64):
+#   0 -> IPv4 A-only      (e.g. 2406:840:f990:e9d6:0001:01:192.168.1.1 -> A=192.168.1.1, AAAA=NODATA)
+#   6 -> IPv6 AAAA-only   (e.g. 2406:840:f990:e9d6:6001:01:192.168.1.1 -> A=NODATA, AAAA=registered IPv6)
+#   a -> Mixed Dual-Stack (e.g. 2406:840:f990:e9d6:a001:01:192.168.1.1 -> A=192.168.1.1, AAAA=registered IPv6)
+routed_prefix = "2406:840:f990:e9d6::/64"
+
+# Toggle registered IPv6 AAAA support for :6<mcc>:... and :a<mcc>:... listeners.
+# When false, ePDG queries never return any AAAA record (:0... and :a... return IPv4 A only; :6... returns NODATA).
+enable_epdg_aaaa = true
+
+# UDP/TCP listen addresses (set enable_ipv4 = false to disable IPv4 listener).
+listen_ipv6 = "[::]:53"
+listen_ipv4 = "0.0.0.0:53"
+enable_ipv6 = true
+enable_ipv4 = true
+freebind = true
+
+# DNS TTL (seconds) for synthesized ePDG A records.
+epdg_ttl = 60
+
+# Cache TTL (milliseconds) for MariaDB ePDG AAAA lookups in the DNS hot path.
+aaaa_cache_ttl_ms = 2000
+
+# Large DNS messages go over TCP:
+# - UDP queries larger than this (bytes) are answered with only TC=1, so the client re-sends them over TCP.
+max_udp_query_bytes = 512
+# - UDP answers larger than this (also capped by the client's EDNS buffer size, 512 without EDNS)
+#   are replaced by TC=1, so the client fetches them over TCP. Lower it (min 512) to push more
+#   traffic to TCP and reduce UDP amplification; 1232 is the DNS Flag Day 2020 default.
+max_udp_response_bytes = 1232
+
+# DNS-over-TCP connection limits. Large answers depend on TCP, so slots must be cheap to hand out
+# and expensive to hoard: connections idle longer than tcp_idle_timeout_ms are closed.
+tcp_max_connections = 4096
+tcp_max_connections_per_subnet = 16   # per client /48 (IPv6) or /24 (IPv4)
+tcp_idle_timeout_ms = 3000
+
+[upstream]
+# Upstream recursive resolvers for non-3GPP queries (Google DNS honors ECS for nearest CDN; Cloudflare DNS).
+servers = [
+    "8.8.8.8:53",
+    "1.1.1.1:53",
+    "[2001:4860:4860::8888]:53",
+    "[2606:4700:4700::1111]:53",
+]
+timeout_ms = 2000
+overall_timeout_ms = 3500
+max_inflight = 512
+
+# Upstream queries (after ECS rewriting) larger than this many bytes are sent to the upstream over TCP.
+tcp_query_threshold_bytes = 512
+
+# Only forward recursive queries arriving on valid encoded /64 listener addresses.
+forward_only_on_encoded_dst = true
+
+# RFC 7871 EDNS Client Subnet (ECS) for geo/ISP-nearest CDN selection on upstream queries.
+# Only global/public unicast client prefixes are sent (RFC1918/ULA/loopback/link-local are never leaked).
+enable_ecs = true
+ecs_ipv4_prefix_len = 24
+ecs_ipv6_prefix_len = 56
+
+[aaaa]
+# Allow Unique Local Addresses (fc00::/7, e.g. fd00::/8 lab/WireGuard ePDG) in addition to global unicast IPv6.
+allow_ula_target = true
+
+# Validity duration limits for registered ePDG AAAA records (max 7 days = 604800 seconds).
+min_valid_secs = 60
+max_valid_secs = 604800
+default_valid_secs = 86400
+
+# Allowed DNS TTL bounds for registered ePDG AAAA records.
+min_ttl = 10
+max_ttl = 86400
+default_ttl = 60
+
+# Maximum active registered AAAA rows stored in MariaDB.
+max_active_records = 100000
+# Maximum active records created from one client /24, so a single network cannot fill the whole
+# quota above.
+max_active_records_per_subnet = 32
+
+# A record always belongs to the IPv4 address the client connects from (the API takes no ipv4), so
+# clients must register over IPv4 (curl -4). By default that address must be public: private,
+# shared (100.64.0.0/10) and loopback addresses are refused, which also catches a reverse proxy
+# that hides client addresses. Set true for a LAN/lab deployment.
+allow_private_client_ipv4 = false
+
+# Background cleanup interval for expired AAAA records in MariaDB.
+cleanup_interval_secs = 60
+
+[database]
+url = "mysql://easyepdg:easyepdg@127.0.0.1:3306/easyepdg_dns"
+pool_min = 2
+# Must be >= 2. Three quarters of the connections are reserved for DNS lookups; the HTTP API and
+# the cleanup task share the rest, so busy HTTP traffic can never starve DNS.
+pool_max = 16
+auto_migrate = true
+
+[ratelimit]
+# DNS query rate limits. Every DNS query consumes one token. UDP and TCP use the same numbers but
+# separate buckets, so spoofed UDP queries sent in a victim's name cannot use up the victim's TCP
+# budget (TCP source addresses are verified by the handshake).
+# These limits are set ONLY here or with command-line flags (--global-qps, --global-burst,
+# --limit); they are not stored in MariaDB and cannot be changed through the HTTP API.
+# Restart the service to apply changes. Check them with: easyepdg-dns --config config.toml --check
+
+# Global DNS queries per second across all clients (0 = unlimited).
+global_qps = 5000.0
+global_burst = 10000.0
+
+# Fallback per-subnet limits when no [[ratelimit.rules]] entry matches a client IP
+# (each client /48 or /24 gets its own bucket; set the qps to 0 to disable).
+fallback_ipv6_prefix_len = 48
+fallback_ipv6_qps = 100.0
+fallback_ipv6_burst = 200.0
+
+fallback_ipv4_prefix_len = 24
+fallback_ipv4_qps = 100.0
+fallback_ipv4_burst = 200.0
+
+# Maximum per-subnet token buckets kept in memory (sharded LRU) for fallback limits and grouped
+# rules. Ungrouped [[ratelimit.rules]] always keep their own bucket and never get evicted.
+max_buckets = 65536
+
+# What to do with a UDP query over its limit:
+#   "drop"     - send nothing (default; the only choice that never relays a spoofed flood)
+#   "truncate" - reply TC=1 (no answer) to every udp_slip-th one and drop the rest, so a real
+#                client whose prefix is flooded with spoofed queries can switch to TCP
+#   "refused"  - reply REFUSED
+# "truncate" and "refused" replies are no larger than the query but are not rate-limited.
+udp_exceed_action = "drop"
+udp_slip = 2
+
+# Anti-reflection byte budget. UDP replies may be larger than their queries by at most this many
+# bytes per second per client /48 (IPv6) or /24 (IPv4), and in total (bursts: 4 s worth). Once a
+# budget is used up, replies become TC=1 (never larger than the query) and the client must use
+# TCP, which cannot be spoofed. This bounds what spoofed queries can make this server send to a
+# victim. 0 disables a check.
+udp_amplification_bytes_per_sec = 8192
+udp_global_amplification_bytes_per_sec = 1048576
+
+# Per-prefix DNS query rules; the longest matching prefix wins over the fallback limits.
+#   cidr                - client prefix the rule applies to
+#   qps                 - queries per second (0 = block the prefix entirely)
+#   burst               - bucket size (default 2 x qps)
+#   grouping_prefix_len - optional: one bucket per /N inside cidr instead of one shared bucket
+#   enabled, description
+# The same rule on the command line: --limit 2406:840:f990::/48=50,100
+#
+# [[ratelimit.rules]]
+# cidr = "2406:840:f990::/48"
+# qps = 50.0
+# burst = 100.0
+# description = "Limit this /48 to 50 QPS in total"
+#
+# [[ratelimit.rules]]
+# cidr = "2001:db8::/32"
+# qps = 20.0
+# grouping_prefix_len = 56
+# description = "Each /56 inside 2001:db8::/32 gets 20 QPS"
+
+[http]
+# Public HTTPS endpoint (terminated via reverse proxy such as nginx/Caddy):
+#   https://easyepdg-dns.cyyself.name
+public_url = "https://easyepdg-dns.cyyself.name"
+listen = "127.0.0.1:8080"
+# Take the client address from X-Real-IP (or the last X-Forwarded-For entry) when the request comes
+# from a reverse proxy over loopback. Records belong to the client's IPv4 address, so the proxy
+# must set it, e.g. nginx: proxy_set_header X-Real-IP $remote_addr;
+trust_loopback_proxy_headers = true
+# Rate limits for AAAA record writes over the HTTP API (separate from DNS query limits).
+api_write_rps = 5.0
+api_write_burst = 15.0
+global_write_rps = 100.0
+global_write_burst = 200.0

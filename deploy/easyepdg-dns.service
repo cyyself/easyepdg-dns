@@ -1,0 +1,42 @@
+[Unit]
+Description=easyepdg-dns - Routed /64 3GPP VoWiFi ePDG DNS & HTTP API Server
+After=network-online.target mariadb.service nftables.service
+Wants=network-online.target
+# With EASYEPDG_DNAT_PORT the port-53 rule lives in nftables, and Debian's nftables.service flushes
+# the whole ruleset when it restarts: restart with it so ExecStartPre puts the rule back.
+PartOf=nftables.service
+
+[Service]
+Type=simple
+
+# Optional overrides (e.g. EASYEPDG_ROUTED_PREFIX, EASYEPDG_DNAT_PORT, RUST_LOG), plus extra
+# command-line flags such as DNS query limits, e.g.:
+#   EASYEPDG_ARGS="--global-qps 8000 --limit 2001:db8::/32=50,100"
+# The prefix can be overridden with EASYEPDG_ROUTED_PREFIX or --routed-prefix in EASYEPDG_ARGS:
+# ExecStartPre asks easyepdg-dns itself (with the same EASYEPDG_ARGS) which prefix it will serve.
+EnvironmentFile=-/etc/default/easyepdg-dns
+
+# Resolves the effective `routed_prefix` via `easyepdg-dns --print-routed-prefix` as root (`+`)
+# before dropping privileges, so the AnyIP route always matches the prefix the daemon serves.
+ExecStartPre=+/usr/local/bin/easyepdg-setup-anyip --from-config /etc/easyepdg-dns/config.toml
+
+# Securely passes the root-only (0600) config file to the unprivileged DynamicUser.
+LoadCredential=config.toml:/etc/easyepdg-dns/config.toml
+ExecStart=/usr/local/bin/easyepdg-dns --config ${CREDENTIALS_DIRECTORY}/config.toml $EASYEPDG_ARGS
+
+Restart=on-failure
+RestartSec=3s
+LimitNOFILE=65536
+Environment=RUST_LOG=info
+
+# Security hardening: run unprivileged with only CAP_NET_BIND_SERVICE for port 53
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
