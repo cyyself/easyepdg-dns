@@ -379,34 +379,47 @@ global_write_burst = 500.0
     // -----------------------------------------------------------------------
     // 2. Register ePDG IPv6 address (2409:8a00:1234::epdg -> 2409:8a00:1234::1) via HTTP API
     // -----------------------------------------------------------------------
-    // The home page is a usage guide for this deployment, with its assets and a strict CSP.
-    for (path, kind) in [
-        ("/", "text/html"),
-        ("/static/app.js", "text/javascript"),
-        ("/static/style.css", "text/css"),
-    ] {
-        let res = router
-            .clone()
-            .oneshot(Request::get(path).body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-        assert_eq!(res.status(), StatusCode::OK, "{path}");
-        assert!(
-            res.headers()["content-type"]
-                .to_str()
-                .unwrap()
-                .starts_with(kind)
-        );
-        assert!(
-            res.headers()["content-security-policy"]
-                .to_str()
-                .unwrap()
-                .contains("script-src 'self'")
-        );
-        if path == "/" {
-            let html = res.into_body().collect().await.unwrap().to_bytes();
-            let html = std::str::from_utf8(&html).unwrap();
-            assert!(html.contains("2406:840:f990:e9d6:6001:1:203.0.113.7"));
+    {
+        // The home page is a usage guide for this deployment, with its assets and a strict CSP. The
+        // page is revalidated on every visit; assets are linked by content version and cached long
+        // only under the current version's URL.
+        let get = |uri: String| {
+            let router = router.clone();
+            async move {
+                let res = router
+                    .oneshot(Request::get(&uri).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap();
+                assert_eq!(res.status(), StatusCode::OK, "{uri}");
+                assert!(
+                    res.headers()["content-security-policy"]
+                        .to_str()
+                        .unwrap()
+                        .contains("script-src 'self'")
+                );
+                let header = |name: &str| res.headers()[name].to_str().unwrap().to_string();
+                let (kind, cache) = (header("content-type"), header("cache-control"));
+                let body = res.into_body().collect().await.unwrap().to_bytes();
+                (kind, cache, String::from_utf8(body.to_vec()).unwrap())
+            }
+        };
+        let (kind, cache, html) = get("/".to_string()).await;
+        assert!(kind.starts_with("text/html"));
+        assert_eq!(cache, "no-cache");
+        assert!(html.contains("2406:840:f990:e9d6:6001:1:203.0.113.7"));
+        for (attr, file, kind) in [
+            ("src=\"", "/static/app.js?v=", "text/javascript"),
+            ("href=\"", "/static/style.css?v=", "text/css"),
+        ] {
+            let start = html.find(&format!("{attr}{file}")).expect(file) + attr.len();
+            let url = &html[start..start + html[start..].find('"').unwrap()];
+            let (got_kind, cache, _) = get(url.to_string()).await;
+            assert!(got_kind.starts_with(kind), "{url}");
+            assert!(cache.contains("immutable"), "{url}: {cache}");
+            let unversioned = url.split('?').next().unwrap().to_string();
+            assert_eq!(get(unversioned).await.1, "no-cache");
+            let (_, cache, _) = get(format!("{file}000000000000")).await;
+            assert_eq!(cache, "no-cache", "an old version must not be cached long");
         }
     }
 

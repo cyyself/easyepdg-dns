@@ -2,11 +2,14 @@
 //! address maker that works entirely in the browser. It loads nothing from third parties and is served
 //! with a strict Content-Security-Policy (no inline scripts or styles).
 
-use std::net::Ipv4Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
+use std::sync::LazyLock;
 
 use axum::body::Bytes;
+use axum::extract::Query;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 
 use crate::config::AppConfig;
 use crate::encoding::{bcd_to_3digits, encode_all_modes, parse_mcc_bcd, parse_mnc_bcd};
@@ -17,6 +20,14 @@ const STYLE_CSS: &str = include_str!("../web/style.css");
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
                    img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+/// Each asset is linked as `/static/<file>?v=<hash of its contents>`, so a new build is always
+/// fetched while an unchanged file stays cached. The page itself is revalidated on every visit.
+static JS_VERSION: LazyLock<String> = LazyLock::new(|| content_version(APP_JS));
+static CSS_VERSION: LazyLock<String> = LazyLock::new(|| content_version(STYLE_CSS));
+
+const PAGE_CACHE: &str = "no-cache";
+const VERSIONED_ASSET_CACHE: &str = "public, max-age=31536000, immutable";
 
 const EXAMPLE_MCC: &str = "001";
 const EXAMPLE_MNC: &str = "01";
@@ -31,6 +42,13 @@ pub fn render_index(cfg: &AppConfig) -> Bytes {
     let examples = encode_all_modes(prefix, mcc_bcd, mnc_bcd, EXAMPLE_IPV4)
         .expect("example listener encodes in any /64");
     let aaaa = &cfg.aaaa;
+    // The same addresses in plain hex (RFC 5952, as `Ipv6Addr` prints them).
+    let hex = |mixed: &str| {
+        mixed
+            .parse::<Ipv6Addr>()
+            .expect("listener parses")
+            .to_string()
+    };
 
     // Notes are fixed HTML with only numbers filled in; every other value is escaped.
     let aaaa_note = if cfg.dns.enable_epdg_aaaa {
@@ -64,6 +82,9 @@ pub fn render_index(cfg: &AppConfig) -> Bytes {
         ("{{EX_0}}", esc(&examples.ipv4_only)),
         ("{{EX_6}}", esc(&examples.ipv6_only)),
         ("{{EX_A}}", esc(&examples.dual_stack)),
+        ("{{EX_0_HEX}}", hex(&examples.ipv4_only)),
+        ("{{EX_6_HEX}}", hex(&examples.ipv6_only)),
+        ("{{EX_A_HEX}}", hex(&examples.dual_stack)),
         (
             "{{FQDN}}",
             format!(
@@ -90,6 +111,8 @@ pub fn render_index(cfg: &AppConfig) -> Bytes {
             "{{MAX_PER_SUBNET}}",
             aaaa.max_active_records_per_subnet.to_string(),
         ),
+        ("{{JS_VERSION}}", JS_VERSION.clone()),
+        ("{{CSS_VERSION}}", CSS_VERSION.clone()),
         ("{{AAAA_NOTE}}", aaaa_note),
         ("{{ECS_NOTE}}", ecs_note),
     ];
@@ -101,28 +124,55 @@ pub fn render_index(cfg: &AppConfig) -> Bytes {
 }
 
 pub fn index_response(html: Bytes) -> Response {
-    asset("text/html; charset=utf-8", html)
+    asset("text/html; charset=utf-8", PAGE_CACHE, html)
 }
 
-pub async fn app_js() -> Response {
+#[derive(Debug, Deserialize)]
+pub struct AssetQuery {
+    v: Option<String>,
+}
+
+pub async fn app_js(Query(q): Query<AssetQuery>) -> Response {
     asset(
         "text/javascript; charset=utf-8",
+        cache_for(q.v.as_deref(), &JS_VERSION),
         Bytes::from_static(APP_JS.as_bytes()),
     )
 }
 
-pub async fn style_css() -> Response {
+pub async fn style_css(Query(q): Query<AssetQuery>) -> Response {
     asset(
         "text/css; charset=utf-8",
+        cache_for(q.v.as_deref(), &CSS_VERSION),
         Bytes::from_static(STYLE_CSS.as_bytes()),
     )
 }
 
-fn asset(content_type: &'static str, body: Bytes) -> Response {
+/// Long-lived caching only for the URL of the current version; a request without `v` or with an
+/// old one (from a stale page) gets this build's file but must not keep it.
+fn cache_for(requested: Option<&str>, current: &str) -> &'static str {
+    if requested == Some(current) {
+        VERSIONED_ASSET_CACHE
+    } else {
+        PAGE_CACHE
+    }
+}
+
+/// FNV-1a 64-bit of the file, as 12 hex digits: stable across builds and platforms.
+fn content_version(data: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in data.bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{hash:016x}")[..12].to_string()
+}
+
+fn asset(content_type: &'static str, cache_control: &'static str, body: Bytes) -> Response {
     (
         [
             (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=300"),
+            (header::CACHE_CONTROL, cache_control),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::REFERRER_POLICY, "no-referrer"),
             (header::CONTENT_SECURITY_POLICY, CSP),
@@ -181,6 +231,9 @@ public_url = "https://easyepdg-dns.example/"
             "unfilled placeholder left in the page"
         );
         assert!(html.contains("<title>Easy ePDG DNS</title>"));
+        assert!(html.contains(">2406:840:f990:e9d6:6001:1:cb00:7107</code>"));
+        assert!(html.contains(&format!("src=\"/static/app.js?v={}\"", *JS_VERSION)));
+        assert!(html.contains(&format!("href=\"/static/style.css?v={}\"", *CSS_VERSION)));
         assert!(html.contains("<code>2406:840:f990:e9d6::/64</code>"));
         assert!(html.contains(">2406:840:f990:e9d6</span>"));
         assert!(html.contains("2406:840:f990:e9d6:6001:1:203.0.113.7"));
@@ -189,6 +242,19 @@ public_url = "https://easyepdg-dns.example/"
         assert!(html.contains("up to 7 days"));
         assert!(html.contains("href=\"https://github.com/cyyself/easyepdg-dns\""));
         assert!(!html.contains("<script>") && !html.contains("style="));
+    }
+
+    #[test]
+    fn asset_versions_follow_content_and_only_the_current_one_is_cached_long() {
+        assert_eq!(content_version(""), "cbf29ce48422"); // FNV-1a offset basis
+        assert_ne!(content_version("a"), content_version("b"));
+        assert_eq!(JS_VERSION.len(), 12);
+        assert_eq!(
+            cache_for(Some(&JS_VERSION), &JS_VERSION),
+            VERSIONED_ASSET_CACHE
+        );
+        assert_eq!(cache_for(Some("000000000000"), &JS_VERSION), PAGE_CACHE);
+        assert_eq!(cache_for(None, &JS_VERSION), PAGE_CACHE);
     }
 
     #[test]

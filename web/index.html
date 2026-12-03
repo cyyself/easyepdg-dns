@@ -6,8 +6,8 @@
 <title>Easy ePDG DNS</title>
 <meta name="description" content="A public DNS server for testing Wi-Fi Calling: its IPv6 address carries your SIM's MCC and MNC and your ePDG's address.">
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="/static/style.css">
-<script src="/static/app.js" defer></script>
+<link rel="stylesheet" href="/static/style.css?v={{CSS_VERSION}}">
+<script src="/static/app.js?v={{JS_VERSION}}" defer></script>
 </head>
 <body data-public-url="{{PUBLIC_URL}}" data-prefix-head="{{PREFIX_HEAD}}" data-min-valid="{{MIN_VALID_SECS}}" data-max-valid="{{MAX_VALID_SECS}}" data-default-valid="{{DEFAULT_VALID_SECS}}">
 <main>
@@ -58,10 +58,11 @@
   </form>
   <p id="make-error" class="error" role="alert" hidden></p>
   <div id="results" class="results" aria-live="polite">
-    <div class="row"><span class="mode-tag">0</span><span class="row-label">IPv4 only</span><code id="addr-0">{{EX_0}}</code><button type="button" class="copy" data-copy="addr-0">Copy</button></div>
-    <div class="row"><span class="mode-tag">6</span><span class="row-label">IPv6 only</span><code id="addr-6">{{EX_6}}</code><button type="button" class="copy" data-copy="addr-6">Copy</button></div>
-    <div class="row"><span class="mode-tag">a</span><span class="row-label">Dual stack</span><code id="addr-a">{{EX_A}}</code><button type="button" class="copy" data-copy="addr-a">Copy</button></div>
+    <div class="row"><span class="mode-tag">0</span><span class="row-label">IPv4 only</span><span class="addrs"><code id="addr-0">{{EX_0}}</code><code id="addr-0-hex" class="hex">{{EX_0_HEX}}</code></span><button type="button" class="copy" data-copy="addr-0">Copy</button></div>
+    <div class="row"><span class="mode-tag">6</span><span class="row-label">IPv6 only</span><span class="addrs"><code id="addr-6">{{EX_6}}</code><code id="addr-6-hex" class="hex">{{EX_6_HEX}}</code></span><button type="button" class="copy" data-copy="addr-6">Copy</button></div>
+    <div class="row"><span class="mode-tag">a</span><span class="row-label">Dual stack</span><span class="addrs"><code id="addr-a">{{EX_A}}</code><code id="addr-a-hex" class="hex">{{EX_A_HEX}}</code></span><button type="button" class="copy" data-copy="addr-a">Copy</button></div>
   </div>
+  <p class="note">The grey line is the same address in plain hexadecimal, the way phones and routers may show it. Copy copies the first form.</p>
   <p class="note">For modes <code>6</code> and <code>a</code>, the IPv4 must be the public IPv4 address of the machine you register from in step 2, normally your ePDG. The reply to that command shows the address and your exact DNS server addresses.</p>
 </section>
 
