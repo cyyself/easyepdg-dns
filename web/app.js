@@ -29,6 +29,26 @@
 
   const apiUrl = (path, params) => `${base}${path}?${new URLSearchParams(params)}`;
 
+  const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
+
+  // Same encoding as the server: <prefix /64>:<mode nibble><MCC>:<MNC>:<IPv4>, where the MCC and
+  // MNC digits are read as hex digits (460 -> 0x460, 01 and 001 -> 0x1). Returns an error message
+  // for invalid input instead.
+  function encodeListeners(mcc, mnc, ipv4) {
+    if (!/^\d{3}$/.test(mcc) || mcc === "000") return "MCC must be 3 digits, 001 to 999.";
+    if (!/^\d{2,3}$/.test(mnc)) return "MNC must be 2 or 3 digits.";
+    if (!IPV4.test(ipv4) || ipv4 === "0.0.0.0") return "Enter an IPv4 address like 203.0.113.7.";
+    const mccBcd = parseInt(mcc, 16);
+    const mncHex = parseInt(mnc, 16).toString(16);
+    const listener = (mode) => `${data.prefixHead}:${((mode << 12) | mccBcd).toString(16)}:${mncHex}:${ipv4}`;
+    return {
+      ipv4Only: listener(0x0),
+      ipv6Only: listener(0x6),
+      dualStack: listener(0xa),
+      fqdn: `epdg.epc.mnc${mnc.padStart(3, "0")}.mcc${mcc}.pub.3gppnetwork.org`,
+    };
+  }
+
   function updateCommands() {
     const v = values();
     const own = { mcc: v.mcc, mnc: v.mnc };
@@ -48,7 +68,6 @@
     $("cmd-get").textContent = `curl -4 ${sh(apiUrl("/api/v1/records", own))}`;
     const auth = v.token ? ` -H ${sh("Authorization: Bearer " + v.token)}` : "";
     $("cmd-delete").textContent = `curl -4 -X DELETE${auth} ${sh(apiUrl("/api/v1/records", own))}`;
-    $("cmd-myaddr").textContent = `curl -4 ${sh(apiUrl("/api/v1/encode", own))}`;
   }
 
   function fillValidity() {
@@ -69,32 +88,21 @@
     el.hidden = false;
   }
 
-  async function makeAddresses(event) {
-    event.preventDefault();
-    $("make-error").hidden = true;
+  function updateAddresses() {
     const v = values();
-    let res;
-    let json;
-    try {
-      res = await fetch(`/api/v1/encode?${new URLSearchParams({ mcc: v.mcc, mnc: v.mnc, ipv4: v.ipv4 })}`, {
-        headers: { Accept: "application/json" },
-      });
-      json = await res.json();
-    } catch {
-      showError("Could not reach the server. Please try again in a moment.");
+    const l = encodeListeners(v.mcc, v.mnc, v.ipv4);
+    const results = $("results");
+    if (typeof l === "string") {
+      showError(l);
+      results.classList.add("stale");
       return;
     }
-    if (!res.ok) {
-      showError(json.error || `The server answered HTTP ${res.status}.`);
-      return;
-    }
-    const l = json.listeners;
-    $("addr-0").textContent = l.ipv4_only;
-    $("addr-6").textContent = l.ipv6_only;
-    $("addr-a").textContent = l.dual_stack;
-    $("cmd-dig").textContent =
-      `dig @${l.ipv4_only} ${json.epdg_fqdn_3digit} A\n` +
-      `dig @${l.ipv6_only} ${json.epdg_fqdn_3digit} AAAA`;
+    $("make-error").hidden = true;
+    results.classList.remove("stale");
+    $("addr-0").textContent = l.ipv4Only;
+    $("addr-6").textContent = l.ipv6Only;
+    $("addr-a").textContent = l.dualStack;
+    $("cmd-dig").textContent = `dig @${l.ipv4Only} ${l.fqdn} A\ndig @${l.ipv6Only} ${l.fqdn} AAAA`;
   }
 
   async function copy(button) {
@@ -120,12 +128,17 @@
     const button = event.target.closest("button.copy");
     if (button) copy(button);
   });
-  $("make-form").addEventListener("submit", makeAddresses);
-  $("reg-form").addEventListener("submit", (event) => event.preventDefault());
+  for (const form of ["make-form", "reg-form"]) {
+    $(form).addEventListener("submit", (event) => event.preventDefault());
+  }
+  for (const id of ["mcc", "mnc", "ipv4"]) {
+    $(id).addEventListener("input", updateAddresses);
+  }
   for (const el of document.querySelectorAll("input, select")) {
     el.addEventListener("input", updateCommands);
   }
 
   fillValidity();
+  updateAddresses();
   updateCommands();
 })();

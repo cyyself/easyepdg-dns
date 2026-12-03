@@ -410,45 +410,6 @@ global_write_burst = 500.0
         }
     }
 
-    // Encoding a listener address works for any IPv4 given explicitly...
-    let (st, enc_json) = api(
-        &router,
-        Method::GET,
-        "/api/v1/encode?mcc=001&mnc=01&ipv4=203.0.113.1",
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(
-        enc_json["listeners"]["ipv6_only"],
-        "2406:840:f990:e9d6:6001:1:203.0.113.1"
-    );
-    assert_eq!(
-        enc_json["listeners"]["dual_stack"],
-        "2406:840:f990:e9d6:a001:1:203.0.113.1"
-    );
-    // ...and defaults to the caller's own IPv4, which needs an IPv4 client.
-    let (st, own_enc) = api(
-        &router,
-        Method::GET,
-        "/api/v1/encode?mcc=001&mnc=01",
-        Some("203.0.113.1"),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::OK);
-    assert_eq!(own_enc["listeners"], enc_json["listeners"]);
-    let (st, _) = api(
-        &router,
-        Method::GET,
-        "/api/v1/encode?mcc=001&mnc=01",
-        Some("2001:db8::1"),
-        None,
-    )
-    .await;
-    assert_eq!(st, StatusCode::BAD_REQUEST, "no IPv4 to default to");
-
     // Records belong to the IPv4 address the client connects from (X-Real-IP from the loopback
     // proxy here). Anything else is refused before touching MariaDB.
     let registered_epdg_v6: Ipv6Addr = "2409:8a00:1234::99".parse().unwrap();
@@ -523,6 +484,15 @@ global_write_burst = 500.0
     .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(rec["epdg_ipv6"], registered_epdg_v6.to_string());
+    let (st, _) = api(
+        &router,
+        Method::GET,
+        "/api/v1/records?mcc=001&mnc=01",
+        Some("2001:db8::1"),
+        None,
+    )
+    .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "no IPv4 to default to");
 
     // Mode 0 (`:0001:...`): STILL never returns AAAA even when registered in MariaDB!
     let r_mode0_aaaa = engine
@@ -965,6 +935,11 @@ global_write_burst = 500.0
         (Method::POST, "/api/v1/limits/rules"),
         (Method::PUT, "/api/v1/limits/global"),
         (Method::GET, "/api/v1/limits"),
+        // Addresses are made in the browser; there is no encode endpoint.
+        (
+            Method::GET,
+            "/api/v1/encode?mcc=001&mnc=01&ipv4=203.0.113.1",
+        ),
     ] {
         let req = Request::builder()
             .method(method)

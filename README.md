@@ -182,12 +182,8 @@ sudo sysctl -w net.ipv4.tcp_synack_retries=2   # also applies to TCP over IPv6
 
 ## HTTP API (`https://easyepdg-dns.cyyself.name`)
 
-### Generate Your DNS Server IPv6 Addresses
-```bash
-curl "https://easyepdg-dns.cyyself.name/api/v1/encode?mcc=001&mnc=01&ipv4=192.168.1.1"
-# Leave out ipv4 to use the public IPv4 address you connect from:
-curl -4 "https://easyepdg-dns.cyyself.name/api/v1/encode?mcc=001&mnc=01"
-```
+### Make Your DNS Server IPv6 Addresses
+Open [https://easyepdg-dns.cyyself.name](https://easyepdg-dns.cyyself.name) to make them in the browser (no request is sent), or write them by hand as described in [How the IPv6 DNS Address Works](#how-the-ipv6-dns-address-works).
 
 ### Register or Update an `AAAA` Record (`:6...` and `:a...` modes)
 A record belongs to the **public IPv4 address you connect from**: the API takes no `ipv4`, so nobody can register records for an address they don't hold. Always use `curl -4` (requests over IPv6 are refused), and run it on the host whose public IPv4 the DNS address should contain, normally your ePDG (in `a` mode that IPv4 is also the `A` answer).

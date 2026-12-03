@@ -141,21 +141,9 @@ impl IntoResponse for ApiError {
 pub struct SlotQuery {
     pub mcc: String,
     pub mnc: String,
-    /// Encoding and lookups default to the caller's own IPv4 address. Deletes refuse it: a record
-    /// can only be deleted from the IPv4 address it belongs to.
+    /// Lookups default to the caller's own IPv4 address. Deletes refuse it: a record can only be
+    /// deleted from the IPv4 address it belongs to.
     pub ipv4: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct EncodeResponse {
-    pub routed_prefix: String,
-    pub listeners: EncodedListenerTrio,
-    pub mcc: String,
-    pub mnc_3digit: String,
-    pub mnc_2digit: Option<String>,
-    pub ipv4: Ipv4Addr,
-    pub epdg_fqdn_3digit: String,
-    pub epdg_fqdn_2digit: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -215,7 +203,8 @@ pub struct MetricsSnapshot {
     pub amplification_truncated: u64,
 }
 
-/// Public HTTP router: the home page (usage guide), ePDG AAAA registration and encoding helpers.
+/// Public HTTP router: the home page (usage guide, which makes DNS addresses in the browser) and
+/// ePDG AAAA registration.
 /// DNS query rate limits are deliberately NOT exposed here (they come from `config.toml` /
 /// command-line flags).
 pub fn build_router(state: Arc<ApiState>) -> Router {
@@ -224,7 +213,6 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         .route("/static/app.js", get(crate::web::app_js))
         .route("/static/style.css", get(crate::web::style_css))
         .route("/healthz", get(handle_healthz))
-        .route("/api/v1/encode", get(handle_encode))
         .route(
             "/api/v1/records",
             get(handle_get_record_query)
@@ -279,39 +267,6 @@ async fn handle_healthz(
         enable_epdg_aaaa: state.cfg.dns.enable_epdg_aaaa,
         enable_ecs: state.cfg.upstream.enable_ecs,
         dns_metrics: snapshot_metrics(&state.rate_limiter),
-    }))
-}
-
-async fn handle_encode(
-    State(state): State<Arc<ApiState>>,
-    MaybeClientIp(peer_ip): MaybeClientIp,
-    headers: HeaderMap,
-    Query(q): Query<SlotQuery>,
-) -> Result<Json<EncodeResponse>, ApiError> {
-    let slot = slot_from_query(&state, peer_ip, &headers, &q)?;
-    let listeners = encode_all_modes(
-        state.cfg.dns.routed_prefix,
-        slot.mcc_bcd,
-        slot.mnc_bcd,
-        slot.ipv4(),
-    )
-    .map_err(|e| ApiError::bad_request(e.to_string()))?;
-
-    let mcc_s = bcd_to_3digits(slot.mcc_bcd);
-    let mnc3 = bcd_to_3digits(slot.mnc_bcd);
-    let mnc2 = mnc_2digit_opt(slot.mnc_bcd);
-
-    Ok(Json(EncodeResponse {
-        routed_prefix: state.cfg.dns.routed_prefix.to_string(),
-        listeners,
-        epdg_fqdn_3digit: format!("epdg.epc.mnc{mnc3}.mcc{mcc_s}.pub.3gppnetwork.org"),
-        epdg_fqdn_2digit: mnc2
-            .as_ref()
-            .map(|m2| format!("epdg.epc.mnc{m2}.mcc{mcc_s}.pub.3gppnetwork.org")),
-        mcc: mcc_s,
-        mnc_3digit: mnc3,
-        mnc_2digit: mnc2,
-        ipv4: slot.ipv4(),
     }))
 }
 
@@ -550,7 +505,7 @@ fn parse_slot_from_listener_str(state: &ApiState, raw: &str) -> Result<EpdgSlotK
     Ok(decoded.slot_key())
 }
 
-/// Slot for a read-only query (encode / lookup): an explicit `ipv4`, or else the caller's own.
+/// Slot for a lookup: an explicit `ipv4`, or else the caller's own.
 fn slot_from_query(
     state: &ApiState,
     peer_ip: Option<IpAddr>,

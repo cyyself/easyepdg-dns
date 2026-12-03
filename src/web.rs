@@ -1,5 +1,5 @@
 //! The public home page: a usage guide filled in with this deployment's prefix and URL, plus an
-//! address maker that calls `/api/v1/encode`. It loads nothing from third parties and is served
+//! address maker that works entirely in the browser. It loads nothing from third parties and is served
 //! with a strict Content-Security-Policy (no inline scripts or styles).
 
 use std::net::Ipv4Addr;
@@ -25,7 +25,7 @@ const EXAMPLE_IPV4: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 7);
 /// Renders the home page once at startup.
 pub fn render_index(cfg: &AppConfig) -> Bytes {
     let prefix = cfg.dns.routed_prefix;
-    let seg = prefix.addr().segments();
+    let seg = prefix.network().segments();
     let mcc_bcd = parse_mcc_bcd(EXAMPLE_MCC).expect("valid example MCC");
     let mnc_bcd = parse_mnc_bcd(EXAMPLE_MNC).expect("valid example MNC");
     let examples = encode_all_modes(prefix, mcc_bcd, mnc_bcd, EXAMPLE_IPV4)

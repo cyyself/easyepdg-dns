@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/static/style.css">
 <script src="/static/app.js" defer></script>
 </head>
-<body data-public-url="{{PUBLIC_URL}}" data-min-valid="{{MIN_VALID_SECS}}" data-max-valid="{{MAX_VALID_SECS}}" data-default-valid="{{DEFAULT_VALID_SECS}}">
+<body data-public-url="{{PUBLIC_URL}}" data-prefix-head="{{PREFIX_HEAD}}" data-min-valid="{{MIN_VALID_SECS}}" data-max-valid="{{MAX_VALID_SECS}}" data-default-valid="{{DEFAULT_VALID_SECS}}">
 <main>
 
 <header class="hero">
@@ -55,15 +55,14 @@
     <label>MCC <input id="mcc" value="001" required pattern="[0-9]{3}" inputmode="numeric" maxlength="3" autocomplete="off"></label>
     <label>MNC <input id="mnc" value="01" required pattern="[0-9]{2,3}" inputmode="numeric" maxlength="3" autocomplete="off"></label>
     <label class="wide">ePDG IPv4 <input id="ipv4" value="203.0.113.7" required inputmode="decimal" autocomplete="off" spellcheck="false"></label>
-    <button type="submit">Make addresses</button>
   </form>
   <p id="make-error" class="error" role="alert" hidden></p>
-  <div class="results" aria-live="polite">
+  <div id="results" class="results" aria-live="polite">
     <div class="row"><span class="mode-tag">0</span><span class="row-label">IPv4 only</span><code id="addr-0">{{EX_0}}</code><button type="button" class="copy" data-copy="addr-0">Copy</button></div>
     <div class="row"><span class="mode-tag">6</span><span class="row-label">IPv6 only</span><code id="addr-6">{{EX_6}}</code><button type="button" class="copy" data-copy="addr-6">Copy</button></div>
     <div class="row"><span class="mode-tag">a</span><span class="row-label">Dual stack</span><code id="addr-a">{{EX_A}}</code><button type="button" class="copy" data-copy="addr-a">Copy</button></div>
   </div>
-  <p class="note">For modes <code>6</code> and <code>a</code>, the IPv4 must be the public IPv4 address of the machine you register from in step 2, normally your ePDG. To see it and its addresses, run <code id="cmd-myaddr">curl -4 '{{PUBLIC_URL}}/api/v1/encode?mcc=001&amp;mnc=01'</code> there.</p>
+  <p class="note">For modes <code>6</code> and <code>a</code>, the IPv4 must be the public IPv4 address of the machine you register from in step 2, normally your ePDG. The reply to that command shows the address and your exact DNS server addresses.</p>
 </section>
 
 <section aria-labelledby="register">
@@ -117,7 +116,7 @@ dig @{{EX_6}} {{FQDN}} AAAA</pre><button type="button" class="copy" data-copy="c
     <li>This is a free, best-effort service. DNS queries are rate-limited per network, and large answers are marked as truncated so resolvers fetch them over TCP.</li>
     <li>Each <code>/24</code> can have up to {{MAX_PER_SUBNET}} active records, and each record lasts up to {{MAX_VALID}}.</li>
     {{ECS_NOTE}}
-    <li>API: <code>GET /api/v1/encode</code>, <code>POST /api/v1/records</code>, <code>GET</code>/<code>PUT</code>/<code>DELETE /api/v1/records/&lt;address&gt;</code>, and <code>GET</code>/<code>DELETE /api/v1/records?mcc=…&amp;mnc=…</code>. Replies are JSON; errors look like <code>{"error": "…"}</code>.</li>
+    <li>API: <code>POST /api/v1/records</code>, <code>GET</code>/<code>PUT</code>/<code>DELETE /api/v1/records/&lt;address&gt;</code>, and <code>GET</code>/<code>DELETE /api/v1/records?mcc=…&amp;mnc=…</code>. Replies are JSON; errors look like <code>{"error": "…"}</code>.</li>
   </ul>
 </section>
 
