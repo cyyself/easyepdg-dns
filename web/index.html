@@ -74,7 +74,6 @@
     <label class="wide">ePDG IPv6 <input id="epdg-ipv6" placeholder="2001:db8:1234::1" autocomplete="off" spellcheck="false"></label>
     <label>Valid for <select id="valid"><option value="{{DEFAULT_VALID_SECS}}">{{DEFAULT_VALID}}</option></select></label>
     <label>DNS TTL (seconds) <input id="ttl" type="number" min="{{MIN_TTL}}" max="{{MAX_TTL}}" value="{{DEFAULT_TTL}}"></label>
-    <label class="wide"><span>Token <span class="opt">(optional)</span></span> <input id="token" placeholder="8 or more characters, needed later to change the record" autocomplete="off" spellcheck="false"></label>
   </form>
   <div class="cmd"><pre id="cmd-register">curl -4 -X POST {{PUBLIC_URL}}/api/v1/records \
   -H 'Content-Type: application/json' \
@@ -85,7 +84,7 @@
     "valid_duration_secs": {{DEFAULT_VALID_SECS}},
     "ttl": {{DEFAULT_TTL}}
   }'</pre><button type="button" class="copy" data-copy="cmd-register">Copy</button></div>
-  <p>The reply lists your DNS addresses under <code>listeners</code>. A record lasts up to {{MAX_VALID}}; run the command again to renew or change it. Only requests from the record's IPv4 address can change or delete it. If others share that address (for example behind carrier-grade NAT), set a token.</p>
+  <p>The reply lists your DNS addresses under <code>listeners</code>. A record lasts up to {{MAX_VALID}}; run the command again to renew or change it. Only requests from the record's IPv4 address can change or delete it, so anyone else sharing that address (for example behind carrier-grade NAT) can too.</p>
   <details>
     <summary>Look up or delete your record</summary>
     <div class="cmd"><pre id="cmd-get">curl -4 '{{PUBLIC_URL}}/api/v1/records?mcc=001&amp;mnc=01'</pre><button type="button" class="copy" data-copy="cmd-get">Copy</button></div>

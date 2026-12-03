@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -100,12 +100,6 @@ impl ApiError {
                 status: StatusCode::SERVICE_UNAVAILABLE,
                 message: "service temporarily overloaded; please retry".to_string(),
             },
-            DbOpError::TokenMismatch => Self::forbidden(
-                "this record is protected by an update token; provide matching 'token' or 'Authorization: Bearer <token>'",
-            ),
-            DbOpError::TokenLockoutDisallowed => Self::forbidden(
-                "cannot attach a new ownership token to an already-active tokenless record",
-            ),
             DbOpError::QuotaExceeded(cap) => Self {
                 status: StatusCode::INSUFFICIENT_STORAGE,
                 message: format!("maximum active AAAA record quota ({cap}) reached"),
@@ -158,7 +152,9 @@ pub struct UpsertRecordBody {
     pub epdg_ipv6: String,
     pub valid_duration_secs: Option<u32>,
     pub ttl: Option<u32>,
-    pub token: Option<String>,
+    /// Records no longer take an update token. Refused with a clear error, so an old client does
+    /// not believe its record is protected by one.
+    pub token: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -173,7 +169,6 @@ pub struct RecordResponse {
     pub ttl: u32,
     pub valid_duration_secs: u32,
     pub remaining_secs: u32,
-    pub token_protected: bool,
     pub expires_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -294,7 +289,7 @@ async fn handle_post_record(
     let client_ip = enforce_write_limit(&state, peer_ip, &headers)?;
     let owner = caller_ipv4(&state, client_ip)?;
     let slot = extract_slot_from_body(&state, None, &body, owner)?;
-    upsert_slot_common(&state, slot, &headers, &body, client_ip).await
+    upsert_slot_common(&state, slot, &body, client_ip).await
 }
 
 async fn handle_put_record_path(
@@ -307,13 +302,12 @@ async fn handle_put_record_path(
     let client_ip = enforce_write_limit(&state, peer_ip, &headers)?;
     let owner = caller_ipv4(&state, client_ip)?;
     let slot = extract_slot_from_body(&state, Some(&path_listener), &body, owner)?;
-    upsert_slot_common(&state, slot, &headers, &body, client_ip).await
+    upsert_slot_common(&state, slot, &body, client_ip).await
 }
 
 async fn upsert_slot_common(
     state: &ApiState,
     slot: EpdgSlotKey,
-    headers: &HeaderMap,
     body: &UpsertRecordBody,
     client_ip: IpAddr,
 ) -> Result<Json<RecordResponse>, ApiError> {
@@ -341,8 +335,6 @@ async fn upsert_slot_common(
         )));
     }
 
-    let provided_token = extract_record_token(headers, body.token.as_deref())?;
-
     let upsert_res = state
         .db
         .upsert_epdg_aaaa(UpsertEpdgAaaaInput {
@@ -350,7 +342,6 @@ async fn upsert_slot_common(
             epdg_ipv6,
             ttl,
             valid_duration_secs,
-            provided_token,
             max_active_records: state.cfg.aaaa.max_active_records,
             creator_subnet: client_subnet(client_ip).to_string(),
             max_active_records_per_subnet: state.cfg.aaaa.max_active_records_per_subnet,
@@ -404,7 +395,7 @@ async fn handle_delete_record_path(
     let client_ip = enforce_write_limit(&state, peer_ip, &headers)?;
     let owner = caller_ipv4(&state, client_ip)?;
     let slot = ensure_owned(parse_slot_from_listener_str(&state, &raw_listener)?, owner)?;
-    delete_record_common(&state, slot, &headers).await
+    delete_record_common(&state, slot).await
 }
 
 async fn handle_delete_record_query(
@@ -419,19 +410,14 @@ async fn handle_delete_record_query(
         return Err(ipv4_param_refused(owner));
     }
     let slot = parse_slot(&q.mcc, &q.mnc, owner)?;
-    delete_record_common(&state, slot, &headers).await
+    delete_record_common(&state, slot).await
 }
 
 async fn delete_record_common(
     state: &ApiState,
     slot: EpdgSlotKey,
-    headers: &HeaderMap,
 ) -> Result<Json<DeleteResponse>, ApiError> {
-    let provided_token = extract_record_token(headers, None)?;
-    let del_res = state
-        .db
-        .delete_epdg_aaaa_by_slot(slot, provided_token)
-        .await;
+    let del_res = state.db.delete_epdg_aaaa_by_slot(slot).await;
     state.aaaa_cache.invalidate(slot);
     let deleted = del_res.map_err(ApiError::from_db)?;
 
@@ -454,6 +440,12 @@ fn extract_slot_from_body(
 ) -> Result<EpdgSlotKey, ApiError> {
     if body.ipv4.is_some() {
         return Err(ipv4_param_refused(owner));
+    }
+    if body.token.is_some() {
+        return Err(ApiError::bad_request(format!(
+            "'token' is not supported: a record belongs to the IPv4 address it is registered from \
+             ({owner}), and requests from that address can change or delete it"
+        )));
     }
     let listener_s = match (path_listener, body.listener_ipv6.as_deref()) {
         (Some(p), Some(b)) => {
@@ -617,42 +609,6 @@ fn validate_epdg_target_ipv6(state: &ApiState, ipv6: Ipv6Addr) -> Result<(), Api
     Ok(())
 }
 
-fn extract_record_token(
-    headers: &HeaderMap,
-    body_token: Option<&str>,
-) -> Result<Option<String>, ApiError> {
-    let hdr_token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let raw = match (
-        body_token.map(str::trim).filter(|s| !s.is_empty()),
-        hdr_token,
-    ) {
-        (Some(a), Some(b)) if a != b => {
-            return Err(ApiError::bad_request(
-                "conflicting token in Authorization header and JSON body",
-            ));
-        }
-        (Some(a), _) => Some(a),
-        (None, Some(b)) => Some(b),
-        (None, None) => None,
-    };
-
-    if let Some(tok) = raw {
-        if tok.len() < 8 || tok.len() > 256 {
-            return Err(ApiError::bad_request(
-                "optional record token must be 8..=256 characters",
-            ));
-        }
-        return Ok(Some(tok.to_string()));
-    }
-    Ok(None)
-}
-
 /// The address the request really comes from: the peer, or the address a trusted loopback reverse
 /// proxy reports. IPv4-mapped IPv6 addresses (from a dual-stack socket) are turned into IPv4.
 fn effective_client_ip(state: &ApiState, peer_ip: Option<IpAddr>, headers: &HeaderMap) -> IpAddr {
@@ -728,7 +684,6 @@ fn to_record_response(
         ttl: rec.ttl,
         valid_duration_secs: rec.valid_duration_secs,
         remaining_secs: rec.remaining_secs,
-        token_protected: rec.token_protected,
         expires_at: rec.expires_at,
         created_at: rec.created_at,
         updated_at: rec.updated_at,

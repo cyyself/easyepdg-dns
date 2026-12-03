@@ -220,7 +220,6 @@ If your public IPv4 address is `203.0.113.7`, the response is (formatted here):
   "ttl": 60,
   "valid_duration_secs": 86400,
   "remaining_secs": 86400,
-  "token_protected": false,
   "expires_at": "2026-12-04T08:00:00.123Z",
   "created_at": "2026-12-03T08:00:00.123Z",
   "updated_at": "2026-12-03T08:00:00.123Z"
@@ -229,7 +228,7 @@ If your public IPv4 address is `203.0.113.7`, the response is (formatted here):
 
 - `listeners`: the DNS server addresses to put on your phone or router. `ipv6_only` (mode `6`) and `dual_stack` (mode `a`) answer with this `AAAA` record; `ipv4_only` (mode `0`) never does.
 - `ipv4`: the public IPv4 address the record belongs to (the one you connected from).
-- `remaining_secs` / `expires_at`: when the record expires. `token_protected`: whether changes need a token.
+- `remaining_secs` / `expires_at`: when the record expires.
 - `epdg_aaaa_enabled`: `false` if the server has `AAAA` answers turned off (`dns.enable_epdg_aaaa`).
 
 `PUT` and `GET` return the same object. Run the same command again to update the record, or update it by listener address (which must contain your IPv4):
@@ -240,7 +239,7 @@ curl -4 -X PUT "https://easyepdg-dns.cyyself.name/api/v1/records/2406:840:f990:e
   -d '{"epdg_ipv6": "2001:db8:1234::1", "valid_duration_secs": 604800, "ttl": 120}'
 ```
 
-Only requests from the record's IPv4 address can update or delete it. If you share that address with others (for example behind carrier-grade NAT), add `"token": "your-secret"` when you create the record; after that, changes also need the token (in the JSON body or as `Authorization: Bearer <token>`).
+Only requests from the record's IPv4 address can update or delete it, so anyone else sharing that address (for example behind carrier-grade NAT) can too.
 
 Each client `/24` can have at most `aaaa.max_active_records_per_subnet` (default `32`) active records; creating more returns HTTP `429` until some are deleted or expire.
 
@@ -267,8 +266,8 @@ Errors return an HTTP error status with a message, for example `400` for a reque
 
 | Status | When |
 |---|---|
-| `400` | Invalid input, `ipv4` sent to a write request, or a request over IPv6 |
-| `403` | Wrong or missing token, a token added to a record created without one, a listener that belongs to another IPv4, or a non-public client address |
+| `400` | Invalid input, `ipv4` or `token` sent to a write request, or a request over IPv6 |
+| `403` | A listener that belongs to another IPv4, or a non-public client address |
 | `404` | No active record for this listener |
 | `429` | Too many writes, or your `/24` already has the maximum number of records |
 | `503` | The server is overloaded; retry later |

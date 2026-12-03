@@ -7,7 +7,6 @@ use chrono::{DateTime, Utc};
 use mysql::prelude::*;
 use mysql::{Opts, OptsBuilder, Pool, PoolConstraints, PoolOpts, TxOpts, params};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::sync::Semaphore;
 use tokio::time::timeout;
@@ -23,10 +22,6 @@ const HTTP_DB_TIMEOUT: Duration = Duration::from_secs(3);
 pub enum DbOpError {
     #[error("database busy or timed out")]
     Overloaded,
-    #[error("record is protected by an update token")]
-    TokenMismatch,
-    #[error("cannot attach a new ownership token to an already-active tokenless record")]
-    TokenLockoutDisallowed,
     #[error("active AAAA record quota ({0}) reached")]
     QuotaExceeded(u64),
     #[error("this client network already has {0} active AAAA records")]
@@ -44,7 +39,6 @@ pub struct EpdgAaaaRecord {
     pub valid_duration_secs: u32,
     pub remaining_secs: u32,
     pub remaining_ms: u64,
-    pub token_protected: bool,
     pub expires_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
@@ -56,27 +50,13 @@ pub struct UpsertEpdgAaaaInput {
     pub epdg_ipv6: Ipv6Addr,
     pub ttl: u32,
     pub valid_duration_secs: u32,
-    pub provided_token: Option<String>,
     pub max_active_records: u64,
     /// The writer's /48 (IPv6) or /24 (IPv4), e.g. `2001:db8:1::/48`.
     pub creator_subnet: String,
     pub max_active_records_per_subnet: u64,
 }
 
-type RawEpdgAaaaTuple = (
-    u64,
-    u16,
-    u16,
-    u32,
-    Vec<u8>,
-    u32,
-    u32,
-    Option<Vec<u8>>,
-    i64,
-    i64,
-    i64,
-    i64,
-);
+type RawEpdgAaaaTuple = (u64, u16, u16, u32, Vec<u8>, u32, u32, i64, i64, i64, i64);
 
 #[derive(Clone)]
 pub struct Database {
@@ -176,12 +156,12 @@ impl Database {
                         .start_transaction(TxOpts::default())
                         .context("failed starting MariaDB transaction")?;
 
-                    let provided_hash = input.provided_token.as_deref().map(hash_token);
-
-                    let existing: Option<(Option<Vec<u8>>, u8)> = tx
+                    // Only a new (or expired) slot counts against the quotas; renewing an active
+                    // record does not.
+                    let is_active: Option<u8> = tx
                         .exec_first(
                             r#"
-                            SELECT token_sha256, (expires_at > UTC_TIMESTAMP(3)) AS is_active
+                            SELECT (expires_at > UTC_TIMESTAMP(3)) AS is_active
                             FROM epdg_aaaa_records
                             WHERE mcc_bcd = :mcc_bcd
                               AND mnc_bcd = :mnc_bcd
@@ -196,61 +176,45 @@ impl Database {
                         )
                         .context("failed checking existing epdg_aaaa_records row")?;
 
-                    match existing {
-                        Some((Some(stored_hash), 1..=u8::MAX)) => {
-                            let ok = provided_hash.as_ref().is_some_and(|h| {
-                                constant_time_eq(h.as_slice(), stored_hash.as_slice())
-                            });
-                            if !ok {
-                                return Err(DbOpError::TokenMismatch);
-                            }
+                    if !matches!(is_active, Some(1..=u8::MAX)) {
+                        let active_count: u64 = tx
+                            .query_first(
+                                "SELECT COUNT(*) FROM epdg_aaaa_records WHERE expires_at > UTC_TIMESTAMP(3)",
+                            )
+                            .context("failed counting active epdg_aaaa_records")?
+                            .unwrap_or(0);
+                        if active_count >= input.max_active_records {
+                            return Err(DbOpError::QuotaExceeded(input.max_active_records));
                         }
-                        None | Some((_, 0)) => {
-                            let active_count: u64 = tx
-                                .query_first(
-                                    "SELECT COUNT(*) FROM epdg_aaaa_records WHERE expires_at > UTC_TIMESTAMP(3)",
-                                )
-                                .context("failed counting active epdg_aaaa_records")?
-                                .unwrap_or(0);
-                            if active_count >= input.max_active_records {
-                                return Err(DbOpError::QuotaExceeded(input.max_active_records));
-                            }
-                            let subnet_count: u64 = tx
-                                .exec_first(
-                                    r#"
-                                    SELECT COUNT(*) FROM epdg_aaaa_records
-                                    WHERE creator_subnet = :subnet AND expires_at > UTC_TIMESTAMP(3)
-                                    "#,
-                                    params! { "subnet" => &input.creator_subnet },
-                                )
-                                .context("failed counting active records for client subnet")?
-                                .unwrap_or(0);
-                            if subnet_count >= input.max_active_records_per_subnet {
-                                return Err(DbOpError::SubnetQuotaExceeded(
-                                    input.max_active_records_per_subnet,
-                                ));
-                            }
-                        }
-                        Some((None, 1..=u8::MAX)) => {
-                            if provided_hash.is_some() {
-                                return Err(DbOpError::TokenLockoutDisallowed);
-                            }
+                        let subnet_count: u64 = tx
+                            .exec_first(
+                                r#"
+                                SELECT COUNT(*) FROM epdg_aaaa_records
+                                WHERE creator_subnet = :subnet AND expires_at > UTC_TIMESTAMP(3)
+                                "#,
+                                params! { "subnet" => &input.creator_subnet },
+                            )
+                            .context("failed counting active records for client subnet")?
+                            .unwrap_or(0);
+                        if subnet_count >= input.max_active_records_per_subnet {
+                            return Err(DbOpError::SubnetQuotaExceeded(
+                                input.max_active_records_per_subnet,
+                            ));
                         }
                     }
 
                     let ipv6_str = input.epdg_ipv6.to_string();
                     let ipv6_bin = input.epdg_ipv6.octets().to_vec();
-                    let token_bytes = provided_hash.map(|h| h.to_vec());
 
                     tx.exec_drop(
                         r#"
                         INSERT INTO epdg_aaaa_records
                             (mcc_bcd, mnc_bcd, key_v4, epdg_ipv6, epdg_ipv6_bin, ttl,
-                             valid_duration_secs, token_sha256, creator_subnet,
+                             valid_duration_secs, creator_subnet,
                              expires_at, created_at, updated_at)
                         VALUES
                             (:mcc_bcd, :mnc_bcd, :key_v4, :epdg_ipv6, :epdg_ipv6_bin, :ttl,
-                             :valid_secs, :token_sha256, :creator_subnet,
+                             :valid_secs, :creator_subnet,
                              DATE_ADD(UTC_TIMESTAMP(3), INTERVAL :valid_secs SECOND),
                              UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
                         ON DUPLICATE KEY UPDATE
@@ -258,7 +222,6 @@ impl Database {
                             epdg_ipv6_bin = VALUES(epdg_ipv6_bin),
                             ttl = VALUES(ttl),
                             valid_duration_secs = VALUES(valid_duration_secs),
-                            token_sha256 = VALUES(token_sha256),
                             creator_subnet = VALUES(creator_subnet),
                             expires_at = DATE_ADD(UTC_TIMESTAMP(3), INTERVAL VALUES(valid_duration_secs) SECOND),
                             updated_at = UTC_TIMESTAMP(3)
@@ -271,7 +234,6 @@ impl Database {
                             "epdg_ipv6_bin" => &ipv6_bin,
                             "ttl" => input.ttl,
                             "valid_secs" => input.valid_duration_secs,
-                            "token_sha256" => token_bytes,
                             "creator_subnet" => &input.creator_subnet,
                         },
                     )
@@ -339,7 +301,6 @@ impl Database {
     pub async fn delete_epdg_aaaa_by_slot(
         &self,
         slot: EpdgSlotKey,
-        provided_token: Option<String>,
     ) -> std::result::Result<bool, DbOpError> {
         let permit = timeout(HTTP_DB_TIMEOUT, self.http_sem.clone().acquire_owned())
             .await
@@ -352,44 +313,7 @@ impl Database {
             tokio::task::spawn_blocking(move || -> std::result::Result<bool, DbOpError> {
                 let _permit = permit;
                 let mut conn = pool.get_conn().context("failed to acquire DB connection")?;
-                let mut tx = conn
-                    .start_transaction(TxOpts::default())
-                    .context("failed starting transaction")?;
-
-                let existing: Option<(Option<Vec<u8>>, u8)> = tx
-                    .exec_first(
-                        r#"
-                        SELECT token_sha256, (expires_at > UTC_TIMESTAMP(3)) AS is_active
-                        FROM epdg_aaaa_records
-                        WHERE mcc_bcd = :mcc_bcd
-                          AND mnc_bcd = :mnc_bcd
-                          AND key_v4 = :key_v4
-                        FOR UPDATE
-                        "#,
-                        params! {
-                            "mcc_bcd" => slot.mcc_bcd,
-                            "mnc_bcd" => slot.mnc_bcd,
-                            "key_v4" => slot.key_v4,
-                        },
-                    )
-                    .context("failed querying epdg_aaaa_records for delete")?;
-
-                let Some((token_opt, is_active)) = existing else {
-                    return Ok(false);
-                };
-                if is_active != 0
-                    && let Some(stored_hash) = token_opt
-                {
-                    let provided_hash = provided_token.as_deref().map(hash_token);
-                    let ok = provided_hash
-                        .as_ref()
-                        .is_some_and(|h| constant_time_eq(h.as_slice(), stored_hash.as_slice()));
-                    if !ok {
-                        return Err(DbOpError::TokenMismatch);
-                    }
-                }
-
-                tx.exec_drop(
+                conn.exec_drop(
                     r#"
                     DELETE FROM epdg_aaaa_records
                     WHERE mcc_bcd = :mcc_bcd
@@ -403,9 +327,7 @@ impl Database {
                     },
                 )
                 .context("failed deleting epdg_aaaa_records row")?;
-                let deleted = tx.affected_rows() > 0;
-                tx.commit().context("failed committing delete")?;
-                Ok(deleted)
+                Ok(conn.affected_rows() > 0)
             }),
         )
         .await
@@ -457,7 +379,7 @@ fn fetch_active_slot_exec<T: Queryable>(
 ) -> Result<Option<EpdgAaaaRecord>> {
     let row: Option<RawEpdgAaaaTuple> = conn.exec_first(
         r#"
-        SELECT id, mcc_bcd, mnc_bcd, key_v4, epdg_ipv6_bin, ttl, valid_duration_secs, token_sha256,
+        SELECT id, mcc_bcd, mnc_bcd, key_v4, epdg_ipv6_bin, ttl, valid_duration_secs,
                GREATEST(0, CAST(TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(3), expires_at) / 1000 AS SIGNED)) AS remaining_ms,
                CAST(UNIX_TIMESTAMP(expires_at) * 1000 AS SIGNED),
                CAST(UNIX_TIMESTAMP(created_at) * 1000 AS SIGNED),
@@ -483,7 +405,6 @@ fn fetch_active_slot_exec<T: Queryable>(
         ipv6_bin,
         ttl,
         valid_duration_secs,
-        token_sha256,
         remaining_ms_i64,
         expires_ms,
         created_ms,
@@ -512,28 +433,10 @@ fn fetch_active_slot_exec<T: Queryable>(
         valid_duration_secs,
         remaining_secs,
         remaining_ms,
-        token_protected: token_sha256.is_some(),
         expires_at: millis_to_utc(expires_ms),
         created_at: millis_to_utc(created_ms),
         updated_at: millis_to_utc(updated_ms),
     }))
-}
-
-fn hash_token(token: &str) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(token.as_bytes());
-    hasher.finalize().into()
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }
 
 fn millis_to_utc(ms: i64) -> DateTime<Utc> {

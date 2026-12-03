@@ -12,7 +12,6 @@ CREATE TABLE IF NOT EXISTS epdg_aaaa_records (
     epdg_ipv6_bin BINARY(16) NOT NULL,
     ttl INT UNSIGNED NOT NULL,
     valid_duration_secs INT UNSIGNED NOT NULL,
-    token_sha256 BINARY(32) NULL DEFAULT NULL,
     expires_at DATETIME(3) NOT NULL,
     created_at DATETIME(3) NOT NULL,
     updated_at DATETIME(3) NOT NULL,
@@ -31,3 +30,7 @@ ALTER TABLE epdg_aaaa_records
     ADD COLUMN IF NOT EXISTS creator_subnet VARCHAR(49) CHARACTER SET ascii COLLATE ascii_bin NULL DEFAULT NULL;
 
 CREATE INDEX IF NOT EXISTS idx_epdg_creator_subnet ON epdg_aaaa_records (creator_subnet, expires_at);
+
+-- Records used to take an optional update token. A record now belongs only to the IPv4 address it
+-- was registered from, so the old column is removed from existing tables.
+ALTER TABLE epdg_aaaa_records DROP COLUMN IF EXISTS token_sha256;

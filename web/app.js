@@ -24,7 +24,6 @@
     epdg: $("epdg-ipv6").value.trim(),
     valid: Number($("valid").value),
     ttl: Number($("ttl").value),
-    token: $("token").value.trim(),
   });
 
   const apiUrl = (path, params) => `${base}${path}?${new URLSearchParams(params)}`;
@@ -87,15 +86,13 @@
       valid_duration_secs: v.valid,
       ttl: v.ttl,
     };
-    if (v.token) body.token = v.token;
 
     $("cmd-register").textContent =
       `curl -4 -X POST ${sh(base + "/api/v1/records")} \\\n` +
       `  -H 'Content-Type: application/json' \\\n` +
       `  -d ${sh(JSON.stringify(body, null, 4).replace(/\n}$/, "\n  }"))}`;
     $("cmd-get").textContent = `curl -4 ${sh(apiUrl("/api/v1/records", own))}`;
-    const auth = v.token ? ` -H ${sh("Authorization: Bearer " + v.token)}` : "";
-    $("cmd-delete").textContent = `curl -4 -X DELETE${auth} ${sh(apiUrl("/api/v1/records", own))}`;
+    $("cmd-delete").textContent = `curl -4 -X DELETE ${sh(apiUrl("/api/v1/records", own))}`;
   }
 
   function fillValidity() {

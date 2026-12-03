@@ -577,17 +577,20 @@ global_write_burst = 500.0
         1
     );
 
-    // Token lock-out prevention: someone sharing the owner's IPv4 (e.g. carrier-grade NAT)
-    // cannot attach a new token to an active tokenless slot!
-    let (st, _) = api(
+    // Records take no update token: one sent by an old client is refused rather than silently
+    // ignored, and the record is left as it was.
+    let (st, err) = api(
         &router,
         Method::PUT,
         listener_6,
         Some("203.0.113.1"),
-        Some(json!({"epdg_ipv6": "2409:8a00:1234::aa", "token": "attacker-lockout-token"})),
+        Some(json!({"epdg_ipv6": "2409:8a00:1234::aa", "token": "old-client-token"})),
     )
     .await;
-    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{err}");
+    let (_, rec) = api(&router, Method::GET, listener_6, None, None).await;
+    assert_eq!(rec["epdg_ipv6"], registered_epdg_v6.to_string());
+    assert!(rec.get("token_protected").is_none());
 
     // Per-network record cap (aaaa.max_active_records_per_subnet = 3): 203.0.113.0/24 already
     // has 203.0.113.1; two more fit, a fourth is refused.
